@@ -1,0 +1,19 @@
+# CSM-1B core deps. Version floors only (no hard pins) so this doesn't fight
+# whatever versions your existing ComfyUI env already has - if you hit an
+# incompatibility, upgrade only the specific package involved rather than
+# letting pip re-resolve everything.
+torch>=2.4.0
+torchaudio>=2.4.0
+torchtune>=0.4.0
+transformers>=4.49.0
+tokenizers>=0.21.0
+huggingface_hub>=0.28.0
+soundfile>=0.12.1
+
+# NOTE: moshi is intentionally NOT required. Mimi (the audio codec CSM uses)
+# is loaded via transformers.MimiModel/AutoFeatureExtractor instead, since
+# transformers is already needed here for the Llama tokenizer. This avoids
+# moshi's own pinned dependency set clobbering an existing environment.
+
+# optional - only needed if you enable watermark=True on GRCSMLoader
+# silentcipher @ git+https://github.com/SesameAILabs/silentcipher@master
