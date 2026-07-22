@@ -136,6 +136,50 @@ def supported_tags_help() -> str:
 
 
 _TAG_RE = re.compile(r"\{([A-Za-z_]+)\}")
+_SPEAKER_TAG_RE = re.compile(r"\[S(\d+)\]", re.IGNORECASE)
+_COMBINED_TAG_RE = re.compile(r"\{([A-Za-z_]+)\}|\[S(\d+)\]", re.IGNORECASE)
+
+
+def split_text_by_speaker_and_emotion(text: str, default_speaker: int) -> List[Tuple[str, str, int]]:
+    """
+    Splits text on BOTH {emotion} markers and [S#] speaker markers, in
+    whatever order they appear, into a list of (chunk_text, profile_name,
+    speaker_id). Each marker stays in effect until the next marker of the
+    same kind - [S0] switches speaker and holds until [S1] etc.; {shouts}
+    switches emotion and holds until {neutral} or another emotion tag - so
+    the two can be freely interleaved, e.g.:
+
+        [S0]Are you even listening? {shouts}I said get out!
+        [S1]{whispers}...okay. I'm going.
+
+    Text before any marker uses default_speaker and 'neutral'. Empty chunks
+    (adjacent markers with nothing between them) are dropped.
+    """
+    parts: List[Tuple[str, str, int]] = []
+    last_end = 0
+    current_profile = "neutral"
+    current_speaker = default_speaker
+
+    matches = list(_COMBINED_TAG_RE.finditer(text))
+    if not matches:
+        stripped = text.strip()
+        return [(stripped, "neutral", default_speaker)] if stripped else []
+
+    for m in matches:
+        chunk = text[last_end:m.start()].strip()
+        if chunk:
+            parts.append((chunk, current_profile, current_speaker))
+        if m.group(1) is not None:
+            current_profile = resolve_profile_name(m.group(1))
+        else:
+            current_speaker = int(m.group(2))
+        last_end = m.end()
+
+    tail = text[last_end:].strip()
+    if tail:
+        parts.append((tail, current_profile, current_speaker))
+
+    return parts
 
 
 def split_text_by_emotion(text: str) -> List[Tuple[str, str]]:

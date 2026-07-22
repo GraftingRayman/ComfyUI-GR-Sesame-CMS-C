@@ -32,21 +32,66 @@ lets you dial the effect strength down to 0 (ignore tags) or up to 2x.
 
 - **GR CSM Loader** — loads/caches CSM-1B (device, dtype, optional watermark).
 - **GR CSM Reference Voice** — turns an `AUDIO` clip + its exact transcript
-  into a reference context. Chain several of these (via the `context` input)
-  to give CSM multiple reference turns or a second speaker.
-- **GR CSM Generate (Emotive)** — the main node. Text with inline `{tags}` →
-  `AUDIO`, in the reference voice.
+  into a reference context, tagged with a `speaker_id`. Chain several of
+  these (via the `context` input) to build a multi-speaker cast — one node
+  per speaker, each with its own `speaker_id` (0, 1, 2...).
+- **GR CSM Generate (Emotive)** — the main node. Text with inline `{emotion}`
+  and `[S#]` speaker markers → `AUDIO`, switching both delivery and voice as
+  the markers change.
 - **GR CSM Emotion Tag Help** — outputs the supported tag list as a string.
 
-## Supported tags
+## Multi-speaker dialogue with `[S#]`
 
-`{shouts}` `{whispers}` `{cries}` `{laughs}` `{sighs}` `{angry}` `{sad}`
-`{happy}` `{scared}` `{surprised}` `{neutral}`
+Chain a `GR CSM Reference Voice` per speaker into the generate node's
+`context` input (speaker 0's node → its `context` output → speaker 1's
+node's `context` input → ... → into `GR CSM Generate (Emotive)`). Then use
+`[S0]`, `[S1]`, etc. in your text to switch which cloned voice is speaking:
 
-Common aliases work too, e.g. `{whisper}`, `{yells}`, `{crying}`, `{sob}`,
-`{chuckle}`, `{excited}`, `{terrified}`, `{gasp}` — see `GR CSM Emotion Tag
-Help` in-graph for the full alias list. Unrecognised tags fall back to
-neutral rather than erroring.
+```
+[S0]Hey, are you even listening to me? {shouts}I said get out!
+[S1]{whispers}...okay, I'm going.
+```
+
+`[S#]` and `{emotion}` markers are independent and can be mixed freely —
+each stays in effect until the next marker of its own kind. `default_speaker_id`
+on the generate node is only used for any text before the first `[S#]` tag
+(or the whole line, if you don't use `[S#]` at all — fully backward
+compatible with single-speaker text).
+
+If your text uses an `[S#]` you haven't provided a reference voice for, it
+will still generate — but with an arbitrary, uncloned voice for that
+speaker's first line, since CSM's voice identity comes entirely from the
+reference audio you give it, not from the number itself. The node logs a
+warning when this happens.
+
+## Supported emotion tags
+
+Each tag stays in effect until the next one — there's no closing tag
+(`{/shouts}` etc.), and unrecognised tags fall back to `{neutral}` silently
+rather than erroring.
+
+| Tag | Aliases |
+|---|---|
+| `{shouts}` | `{shout}`, `{shouting}`, `{yell}`, `{yells}`, `{yelling}` |
+| `{whispers}` | `{whisper}`, `{whispering}` |
+| `{cries}` | `{cry}`, `{crying}`, `{sob}`, `{sobs}`, `{sobbing}` |
+| `{laughs}` | `{laugh}`, `{laughing}`, `{chuckle}`, `{chuckles}`, `{giggle}`, `{giggles}` |
+| `{sighs}` | `{sigh}`, `{sighing}` |
+| `{angry}` | `{angrily}`, `{furious}`, `{annoyed}` |
+| `{sad}` | `{sadly}`, `{sorrowful}` |
+| `{happy}` | `{happily}`, `{excited}`, `{excitedly}`, `{joyful}` |
+| `{scared}` | `{afraid}`, `{fear}`, `{fearful}`, `{scary}`, `{terrified}` |
+| `{surprised}` | `{surprise}`, `{shocked}`, `{gasp}`, `{gasps}` |
+| `{neutral}` | `{normal}`, `{calm}`, `{neutrally}` |
+
+Each is a small generation-parameter nudge (temperature/top-k) plus an
+audio-DSP profile (pitch, gain, EQ, tremolo/vibrato, compression) — e.g.
+`{shouts}` pushes gain up and adds compression, `{whispers}` cuts gain and
+high-passes the low end, `{cries}` adds a slow vibrato/tremolo wobble.
+`emotion_intensity` on the generate node scales the whole effect up or down
+(0 = ignore tags entirely, 1 = as-authored, 2 = exaggerated) without
+touching the tags themselves. The exact numbers for each profile live in
+`emotion_profiles.py` if you want to tune how any of them sound.
 
 Example text input:
 ```
@@ -90,6 +135,37 @@ way — it's small and ungated, not worth a local-folder option.
 - **"Reference transcription is empty"**: fill in the `transcription` field
   on `GR CSM Reference Voice` with the exact words spoken in that reference
   clip — CSM needs it to align the audio.
+
+## Long-form generation (multi-minute output)
+
+CSM-1B's backbone has a hard **2048-token context ceiling** — context audio,
+text, and generated audio frames all share that one budget, and it's baked
+into the pretrained checkpoint's RoPE scaling, not something a wrapper node
+can raise. At ~80ms/frame that's a low-minutes theoretical ceiling for a
+*single* generate() call at best, and quality drifts badly on long single-
+shot autoregressive spans regardless — CSM was trained on conversational
+turns, not monologues.
+
+So `GR CSM Generate (Emotive)` gets to multi-minute output the same way
+most long-form TTS pipelines do under the hood: your text is auto-chunked
+at sentence boundaries (`max_chars_per_segment`, default 200) and generated
+as a sequence of independent CSM calls, carrying only the most recent
+`context_window` generated segments forward as rolling context (plus your
+reference voices, which are always kept) — not the full unbounded history,
+or you'd just hit the same ceiling later, deeper into the render. If a
+chunk's context still overflows despite windowing, it automatically retries
+with just the reference voices rather than losing everything rendered so
+far.
+
+Practically: total length is no longer capped by CSM itself, just by how
+long you're willing to wait — it's still one model call per ~200 characters
+of text, so a 3-minute script means dozens of sequential generate() calls,
+not one big one. `context_window` trades voice consistency for speed:
+higher keeps the voice steadier across a long passage but costs more tokens
+per call (and can trip the retry above on shorter segments); lower is
+faster with slightly more risk of subtle voice drift over a very long
+render.
+
 
 ## Setup
 
